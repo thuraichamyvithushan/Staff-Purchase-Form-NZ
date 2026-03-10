@@ -9,7 +9,7 @@ const PORT = process.env.PORT || 5001;
 
 app.use(cors({
     origin: [
-        'https://staffpurchaseaus.hointernal.com',
+        'https://staffpurchasenz.hointernal.com',
         'https://staff-purchase-form-nz.vercel.app',
         'http://localhost:5173'
     ],
