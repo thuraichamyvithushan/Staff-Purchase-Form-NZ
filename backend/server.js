@@ -42,6 +42,7 @@ app.get('/api/public/request/:token', purchaseController.getRequestByToken);
 app.post('/api/public/purchase-requests', purchaseController.createPurchaseRequest);
 app.post('/api/admin/purchase-requests', authController.protect, authController.adminOnly, purchaseController.createPurchaseRequest);
 app.get('/api/admin/purchase-requests', authController.protect, authController.adminOnly, purchaseController.getPurchaseRequests);
+app.post('/api/admin/purchase-requests/sync-google-sheet', authController.protect, authController.adminOnly, purchaseController.syncPurchaseRequestsSheet);
 app.get('/api/admin/purchase-requests/:id', authController.protect, authController.adminOnly, purchaseController.getPurchaseRequestById);
 app.put('/api/admin/purchase-requests/:id', authController.protect, authController.adminOnly, purchaseController.updatePurchaseRequest);
 app.put('/api/admin/purchase-requests/:id/archive', authController.protect, authController.adminOnly, purchaseController.archivePurchaseRequest);

@@ -1,8 +1,84 @@
 const { db } = require('../config/firebase');
 const { sendEmail } = require('../services/emailService');
+const { syncRequestsToGoogleSheet } = require('../services/googleSheetsService');
 const crypto = require('crypto');
 
 const COLLECTION_NAME = 'purchaseRequests';
+
+const loadFilteredRequests = async (filters = {}) => {
+    const { status, store, employee, startDate, endDate, isArchived } = filters;
+    let query = db.collection(COLLECTION_NAME);
+
+    if (status) query = query.where('status', '==', status);
+
+    const snapshot = await query.get();
+    let allFilteredRequests = [];
+
+    snapshot.forEach(doc => {
+        allFilteredRequests.push({ id: doc.id, ...doc.data() });
+    });
+
+    if (store) {
+        allFilteredRequests = allFilteredRequests.filter((request) =>
+            request.storeName?.toLowerCase().includes(store.toLowerCase())
+        );
+    }
+
+    if (employee) {
+        allFilteredRequests = allFilteredRequests.filter((request) =>
+            request.employeeName?.toLowerCase().includes(employee.toLowerCase())
+        );
+    }
+
+    if (startDate) {
+        allFilteredRequests = allFilteredRequests.filter((request) => new Date(request.createdAt) >= new Date(startDate));
+    }
+
+    if (endDate) {
+        allFilteredRequests = allFilteredRequests.filter((request) => new Date(request.createdAt) <= new Date(endDate));
+    }
+
+    const activeCount = allFilteredRequests.filter((request) => !(request.isArchived || false)).length;
+    const archivedCount = allFilteredRequests.filter((request) => request.isArchived === true).length;
+    const pendingCount = allFilteredRequests.filter((request) => request.status === 'Pending').length;
+    const confirmedCount = allFilteredRequests.filter((request) => request.status === 'Confirmed').length;
+    const rejectedCount = allFilteredRequests.filter((request) => request.status === 'Rejected').length;
+
+    const archivedFilter = isArchived === 'true';
+    const requests = allFilteredRequests
+        .filter((request) => (request.isArchived || false) === archivedFilter)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+    return {
+        requests,
+        activeCount,
+        archivedCount,
+        pendingCount,
+        confirmedCount,
+        rejectedCount
+    };
+};
+
+const loadAllRequestsForSheet = async () => {
+    const snapshot = await db.collection(COLLECTION_NAME).get();
+    const requests = [];
+
+    snapshot.forEach((doc) => {
+        requests.push({ id: doc.id, ...doc.data() });
+    });
+
+    requests.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    return requests;
+};
+
+const syncAllRequestsToSheetSafe = async () => {
+    try {
+        const requests = await loadAllRequestsForSheet();
+        await syncRequestsToGoogleSheet(requests);
+    } catch (sheetError) {
+        console.error('Google Sheets full sync failed:', sheetError.message);
+    }
+};
 
 exports.createPurchaseRequest = async (req, res) => {
     try {
@@ -43,6 +119,7 @@ exports.createPurchaseRequest = async (req, res) => {
 
         const docRef = await db.collection(COLLECTION_NAME).add(newRequest);
         const requestData = { id: docRef.id, ...newRequest };
+        await syncAllRequestsToSheetSafe();
 
         // Send email to the Staff Member (Sight App Email)
         // Fallback to env var only if email not provided (though form makes it required)
@@ -73,51 +150,24 @@ exports.createPurchaseRequest = async (req, res) => {
 
 exports.getPurchaseRequests = async (req, res) => {
     try {
-        const { status, store, employee, startDate, endDate, isArchived } = req.query;
-        let query = db.collection(COLLECTION_NAME);
+        const result = await loadFilteredRequests(req.query);
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
 
-        if (status) query = query.where('status', '==', status);
-
-        const snapshot = await query.get();
-        let allFilteredRequests = [];
-
-        snapshot.forEach(doc => {
-            allFilteredRequests.push({ id: doc.id, ...doc.data() });
-        });
-
-        if (store) {
-            allFilteredRequests = allFilteredRequests.filter(r => r.storeName.toLowerCase().includes(store.toLowerCase()));
-        }
-        if (employee) {
-            allFilteredRequests = allFilteredRequests.filter(r => r.employeeName.toLowerCase().includes(employee.toLowerCase()));
-        }
-        if (startDate) {
-            allFilteredRequests = allFilteredRequests.filter(r => new Date(r.createdAt) >= new Date(startDate));
-        }
-        if (endDate) {
-            allFilteredRequests = allFilteredRequests.filter(r => new Date(r.createdAt) <= new Date(endDate));
-        }
-
-        const activeCount = allFilteredRequests.filter(r => !(r.isArchived || false)).length;
-        const archivedCount = allFilteredRequests.filter(r => r.isArchived === true).length;
-        const pendingCount = allFilteredRequests.filter(r => r.status === 'Pending').length;
-        const confirmedCount = allFilteredRequests.filter(r => r.status === 'Confirmed').length;
-        const rejectedCount = allFilteredRequests.filter(r => r.status === 'Rejected').length;
-
-        const archivedFilter = isArchived === 'true';
-        let requests = allFilteredRequests.filter(r => (r.isArchived || false) === archivedFilter);
-
-        requests.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+exports.syncPurchaseRequestsSheet = async (req, res) => {
+    try {
+        const { requests } = await loadFilteredRequests(req.query);
+        const result = await syncRequestsToGoogleSheet(requests);
 
         res.json({
-            requests,
-            activeCount,
-            archivedCount,
-            pendingCount,
-            confirmedCount,
-            rejectedCount
+            message: 'Purchase requests synced to Google Sheets successfully',
+            ...result
         });
     } catch (error) {
+        console.error('Error syncing purchase requests to Google Sheets:', error);
         res.status(500).json({ error: error.message });
     }
 };
@@ -171,6 +221,7 @@ exports.handleResponse = async (req, res) => {
         };
 
         await db.collection(COLLECTION_NAME).doc(doc.id).update(updates);
+        await syncAllRequestsToSheetSafe();
 
         const targetAdminEmail = process.env.ADMIN_EMAIL || request.adminEmail;
         if (targetAdminEmail) {
@@ -232,6 +283,7 @@ exports.updatePurchaseRequest = async (req, res) => {
         delete updates.createdAt;
 
         await db.collection(COLLECTION_NAME).doc(id).update(updates);
+        await syncAllRequestsToSheetSafe();
         res.json({ message: 'Request updated successfully' });
     } catch (error) {
         console.error('Error updating purchase request:', error);
@@ -250,6 +302,7 @@ exports.deletePurchaseRequest = async (req, res) => {
         }
 
         await docRef.delete();
+        await syncAllRequestsToSheetSafe();
         res.json({ message: 'Request deleted successfully' });
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -263,6 +316,7 @@ exports.archivePurchaseRequest = async (req, res) => {
             isArchived: true,
             updatedAt: new Date().toISOString()
         });
+        await syncAllRequestsToSheetSafe();
         res.json({ message: 'Request archived successfully' });
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -276,6 +330,7 @@ exports.unarchivePurchaseRequest = async (req, res) => {
             isArchived: false,
             updatedAt: new Date().toISOString()
         });
+        await syncAllRequestsToSheetSafe();
         res.json({ message: 'Request unarchived successfully' });
     } catch (error) {
         res.status(500).json({ error: error.message });

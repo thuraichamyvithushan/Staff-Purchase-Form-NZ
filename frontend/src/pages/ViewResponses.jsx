@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config';
 
@@ -10,6 +11,8 @@ const ViewResponses = () => {
     const [counts, setCounts] = useState({ active: 0, archived: 0 });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+    const [sheetSyncMessage, setSheetSyncMessage] = useState(null);
     const [filters, setFilters] = useState({
         status: searchParams.get('status') || '',
         store: '',
@@ -200,6 +203,48 @@ const ViewResponses = () => {
         document.body.removeChild(link);
     };
 
+    const handleSyncGoogleSheet = async () => {
+        try {
+            setIsSyncingSheet(true);
+            setSheetSyncMessage(null);
+            setError('');
+
+            const token = await user.getIdToken();
+            const queryParams = new URLSearchParams();
+            if (filters.status) queryParams.append('status', filters.status);
+            if (filters.store) queryParams.append('store', filters.store);
+            if (filters.employee) queryParams.append('employee', filters.employee);
+            queryParams.append('isArchived', filters.isArchived);
+
+            const response = await fetch(
+                `${API_BASE_URL}/api/admin/purchase-requests/sync-google-sheet?${queryParams.toString()}`,
+                {
+                    method: 'POST',
+                    headers: { 'Authorization': `Bearer ${token}` }
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || 'Failed to sync Google Sheet');
+            }
+
+            setSheetSyncMessage({
+                type: 'success',
+                text: `Synced ${data.rowsSynced} row(s) to Google Sheets.`,
+                url: data.sheetUrl
+            });
+        } catch (err) {
+            setSheetSyncMessage({
+                type: 'error',
+                text: err.message
+            });
+        } finally {
+            setIsSyncingSheet(false);
+        }
+    };
+
     const handleFilterChange = (e) => {
         setFilters({ ...filters, [e.target.name]: e.target.value });
     };
@@ -237,6 +282,14 @@ const ViewResponses = () => {
             )}
         </div>
     );
+
+    const renderPortalModal = (content) => {
+        if (typeof document === 'undefined') {
+            return null;
+        }
+
+        return createPortal(content, document.body);
+    };
 
     return (
         <div className="max-w-7xl mx-auto space-y-10 animate-fade-in relative z-10 py-6 px-[10px] sm:px-6 lg:px-8">
@@ -344,17 +397,46 @@ const ViewResponses = () => {
                             Archived ({counts.archived})
                         </button>
                     </div>
-                    <button
-                        onClick={handleExport}
-                        disabled={requests.length === 0}
-                        className={`flex items-center space-x-2 px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 ${requests.length === 0 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-sm shadow-green-200 active:scale-95'}`}
-                    >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                        </svg>
-                        <span>Export CSV</span>
-                    </button>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                        <button
+                            onClick={handleSyncGoogleSheet}
+                            disabled={requests.length === 0 || isSyncingSheet}
+                            className={`flex items-center justify-center space-x-2 px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 ${requests.length === 0 || isSyncingSheet ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm shadow-blue-200 active:scale-95'}`}
+                        >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 6h16M4 12h16M4 18h16" />
+                            </svg>
+                            <span>{isSyncingSheet ? 'Syncing...' : 'Sync Google Sheet'}</span>
+                        </button>
+                        <button
+                            onClick={handleExport}
+                            disabled={requests.length === 0}
+                            className={`flex items-center justify-center space-x-2 px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 ${requests.length === 0 ? 'bg-gray-100 text-gray-300 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-sm shadow-green-200 active:scale-95'}`}
+                        >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                            </svg>
+                            <span>Export CSV</span>
+                        </button>
+                    </div>
                 </div>
+                {sheetSyncMessage && (
+                    <div className={`mx-6 sm:mx-8 mt-6 rounded-2xl border px-5 py-4 text-sm font-semibold ${sheetSyncMessage.type === 'success' ? 'border-green-200 bg-green-50 text-green-800' : 'border-red-200 bg-red-50 text-red-700'}`}>
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                            <span>{sheetSyncMessage.text}</span>
+                            {sheetSyncMessage.url && (
+                                <a
+                                    href={sheetSyncMessage.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-green-700 underline underline-offset-4"
+                                >
+                                    Open Google Sheet
+                                </a>
+                            )}
+                        </div>
+                    </div>
+                )}
                 {loading ? (
                     <div className="flex flex-col justify-center items-center py-20 space-y-4">
                         <div className="animate-spin rounded-full h-16 w-16 border-b-4 border-red-600 shadow-inner"></div>
@@ -503,7 +585,7 @@ const ViewResponses = () => {
                 )}
             </div>
 
-            {isViewModalOpen && selectedRequest && (
+            {isViewModalOpen && selectedRequest && renderPortalModal(
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-gray-900/40 backdrop-blur-sm animate-fade-in">
                     <div className="bg-white w-full max-w-4xl rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden relative animate-slide-up">
                         <div className="p-10 sm:p-14">
@@ -581,7 +663,7 @@ const ViewResponses = () => {
                 </div>
             )}
 
-            {isDeleteModalOpen && (
+            {isDeleteModalOpen && renderPortalModal(
                 <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-gray-900/40 backdrop-blur-sm animate-fade-in">
                     <div className="bg-white w-full max-w-sm rounded-[2rem] shadow-2xl border border-gray-100 overflow-hidden animate-slide-up">
                         <div className="p-8 text-center">
